@@ -173,10 +173,13 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 # CORS_ALLOWED_ORIGINS: comma-separated list, e.g.:
 #   CORS_ALLOWED_ORIGINS=http://localhost:5173,https://vectra.example.com
 _raw_cors = os.environ.get("CORS_ALLOWED_ORIGINS", "")
-CORS_ALLOWED_ORIGINS = (
-    [o.strip() for o in _raw_cors.split(",") if o.strip()]
-    or ["http://localhost:5173", "http://127.0.0.1:5173"]
-)
+if _raw_cors:
+    CORS_ALLOWED_ORIGINS = [o.strip() for o in _raw_cors.split(",") if o.strip()]
+elif DEBUG:
+    # Safe loopback fallback for local development only
+    CORS_ALLOWED_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
+else:
+    CORS_ALLOWED_ORIGINS = []
 
 # Allow credentials so the browser can forward the Authorization header.
 CORS_ALLOW_CREDENTIALS = True
