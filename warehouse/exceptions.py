@@ -41,3 +41,9 @@ class PalletConflictError(WarehouseError):
 class StalePalletError(WarehouseError):
     """Raised when the expected pallet ID does not match the active pallet at the location."""
     pass
+
+
+class TransientLockError(WarehouseError):
+    """Raised when a transient database lock contention occurs (e.g. SQLite database locked)."""
+    default_message = "Warehouse database is temporarily busy. Please retry shortly."
+

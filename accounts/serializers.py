@@ -12,12 +12,14 @@ from rest_framework import serializers
 from rest_framework_simplejwt.serializers import TokenRefreshSerializer
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from accounts.models import UserAuthState
 from accounts.roles import (
     MANAGEABLE_ROLES,
     RECOGNIZED_ROLES,
     ROLE_ADMIN,
     get_user_role,
 )
+from accounts.tokens import get_tokens_for_user, get_user_auth_state
 
 User = get_user_model()
 
@@ -74,7 +76,7 @@ class LoginSerializer(serializers.Serializer):
         if not role:
             raise serializers.ValidationError("Account does not have a recognized application role.")
 
-        refresh = RefreshToken.for_user(user)
+        refresh = get_tokens_for_user(user)
 
         return {
             "access": str(refresh.access_token),
@@ -86,7 +88,8 @@ class LoginSerializer(serializers.Serializer):
 class CustomTokenRefreshSerializer(TokenRefreshSerializer):
     """
     Subclasses Simple JWT's TokenRefreshSerializer to enforce that
-    inactive users and users without a recognized role cannot refresh tokens.
+    inactive users and users without a recognized role cannot refresh tokens,
+    and validates that the refresh token carries a matching token_version.
     """
 
     def validate(self, attrs):
@@ -105,6 +108,11 @@ class CustomTokenRefreshSerializer(TokenRefreshSerializer):
 
         if not get_user_role(user):
             raise serializers.ValidationError("Account does not have a recognized application role.")
+
+        auth_state = get_user_auth_state(user)
+        token_version = token.payload.get("token_version")
+        if token_version is None or token_version != auth_state.token_version:
+            raise serializers.ValidationError("Token session has expired or been invalidated.")
 
         return super().validate(attrs)
 
@@ -185,6 +193,7 @@ class UserCreateSerializer(serializers.Serializer):
             user = User.objects.create_user(username=username, password=password)
             group, _ = Group.objects.get_or_create(name=role_name)
             user.groups.add(group)
+            get_user_auth_state(user)
             return user
 
 
@@ -231,13 +240,14 @@ class UserUpdateSerializer(serializers.Serializer):
             if "is_active" in validated_data:
                 new_active = validated_data["is_active"]
                 instance.is_active = new_active
-                # If deactivating, invalidate all outstanding refresh tokens and invalidate existing access tokens
+                # If deactivating, invalidate all outstanding refresh tokens and advance token_version
+                # Preserves user's actual password so existing credentials work upon reactivation
                 if not new_active:
                     outstanding = OutstandingToken.objects.filter(user=instance)
                     for token in outstanding:
                         BlacklistedToken.objects.get_or_create(token=token)
-                    # Use set_unusable_password to modify password hash, triggering CHECK_REVOKE_TOKEN for access tokens
-                    instance.set_unusable_password()
+                    auth_state = get_user_auth_state(instance)
+                    auth_state.increment_version()
 
             instance.save()
             return instance
@@ -266,7 +276,9 @@ class PasswordResetSerializer(serializers.Serializer):
             target_user.set_password(new_password)
             target_user.save()
 
-            # Invalidate all outstanding refresh tokens for the user
+            # Invalidate all outstanding refresh tokens for the user and increment token_version
             outstanding = OutstandingToken.objects.filter(user=target_user)
             for token in outstanding:
                 BlacklistedToken.objects.get_or_create(token=token)
+            auth_state = get_user_auth_state(target_user)
+            auth_state.increment_version()

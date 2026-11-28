@@ -21,6 +21,12 @@ urlpatterns = [
     # Warehouse Inventory & Operations
     path("", include("warehouse.urls")),
 
+    # Warehouse Analytics
+    path("", include("analytics.urls")),
+
+    # Shuttle Monitoring
+    path("", include("shuttle.urls")),
+
     # OpenAPI schema (JSON)
     path("api/schema/", SpectacularAPIView.as_view(), name="schema"),
 

@@ -15,6 +15,7 @@ from warehouse.exceptions import (
     LocationOccupiedError,
     PalletConflictError,
     StalePalletError,
+    TransientLockError,
     WarehouseError,
 )
 from warehouse.models import Pallet, StorageLocation
@@ -146,6 +147,7 @@ class LoadPalletView(GenericAPIView):
             400: OpenApiResponse(description="Validation error or prohibited destination (A1)"),
             404: OpenApiResponse(description="Destination location does not exist"),
             409: OpenApiResponse(description="Location already occupied, duplicate pallet number, or duplicate active barcode"),
+            503: OpenApiResponse(description="Database lock contention; retry after delay"),
         },
     )
     def post(self, request, *args, **kwargs):
@@ -168,6 +170,12 @@ class LoadPalletView(GenericAPIView):
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         except (LocationOccupiedError, PalletConflictError) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        except TransientLockError as exc:
+            return Response(
+                {"detail": str(exc)},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                headers={"Retry-After": "1"},
+            )
         except WarehouseError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -193,6 +201,7 @@ class UnloadPalletView(GenericAPIView):
             400: OpenApiResponse(description="Validation error or prohibited source (A1)"),
             404: OpenApiResponse(description="Location does not exist"),
             409: OpenApiResponse(description="Location is empty or expected pallet ID does not match"),
+            503: OpenApiResponse(description="Database lock contention; retry after delay"),
         },
     )
     def post(self, request, *args, **kwargs):
@@ -212,6 +221,12 @@ class UnloadPalletView(GenericAPIView):
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         except (LocationEmptyError, StalePalletError) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        except TransientLockError as exc:
+            return Response(
+                {"detail": str(exc)},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                headers={"Retry-After": "1"},
+            )
         except WarehouseError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 

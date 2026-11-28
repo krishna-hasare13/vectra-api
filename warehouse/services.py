@@ -5,7 +5,7 @@ Separates stock mutation logic and transactional consistency from HTTP views and
 """
 
 from django.core.exceptions import ValidationError
-from django.db import DatabaseError, IntegrityError, transaction
+from django.db import DatabaseError, IntegrityError, OperationalError, transaction
 from django.utils import timezone
 
 from warehouse.exceptions import (
@@ -15,6 +15,7 @@ from warehouse.exceptions import (
     LocationOccupiedError,
     PalletConflictError,
     StalePalletError,
+    TransientLockError,
     WarehouseError,
 )
 from warehouse.models import Pallet, StockMovement, StorageLocation
@@ -125,6 +126,11 @@ def load_pallet(
 
             return pallet, location
 
+    except OperationalError as exc:
+        err_msg = str(exc).lower()
+        if "locked" in err_msg or "busy" in err_msg:
+            raise TransientLockError("Database is temporarily locked. Please retry.") from exc
+        raise WarehouseError("Database operational error during load operation.") from exc
     except IntegrityError as exc:
         err_msg = str(exc).lower()
         if "unique" in err_msg or "conflict" in err_msg:
@@ -232,6 +238,11 @@ def unload_pallet(location_code: str, expected_pallet_id: int, operator=None):
             location.refresh_from_db()
             return active_pallet, location
 
+    except OperationalError as exc:
+        err_msg = str(exc).lower()
+        if "locked" in err_msg or "busy" in err_msg:
+            raise TransientLockError("Database is temporarily locked. Please retry.") from exc
+        raise WarehouseError("Database operational error during unload operation.") from exc
     except IntegrityError as exc:
         raise WarehouseError("Database integrity violation during unload operation.") from exc
     except ValidationError as exc:

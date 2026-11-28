@@ -526,6 +526,7 @@ from accounts.roles import (
     ROLE_TECHNICIAN,
     ensure_role_groups,
 )
+from accounts.tokens import get_tokens_for_user
 
 
 class WarehouseAPITestCase(TestCase):
@@ -563,7 +564,7 @@ class WarehouseAPITestCase(TestCase):
         self.client = APIClient()
 
     def get_token(self, user):
-        refresh = RefreshToken.for_user(user)
+        refresh = get_tokens_for_user(user)
         return str(refresh.access_token)
 
 
@@ -987,5 +988,166 @@ class WarehouseReadAPITests(WarehouseAPITestCase):
         res_detail = self.client.get(f"/api/v1/warehouse/pallets/{pallet_id}/")
         self.assertEqual(res_detail.status_code, status.HTTP_200_OK)
         self.assertEqual(res_detail.data["product_name"], "Widget")
+
+
+from unittest.mock import patch
+from django.core.management import call_command
+from django.core.management.base import CommandError
+from warehouse.exceptions import TransientLockError
+from shuttle.models import Shuttle
+
+
+class ConcurrencyAndLockingAPITests(WarehouseAPITestCase):
+    @patch("warehouse.views.load_pallet")
+    def test_load_pallet_transient_lock_returns_503(self, mock_load):
+        mock_load.side_effect = TransientLockError("Database is locked. Please retry.")
+        token = self.get_token(self.tech_user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        response = self.client.post(
+            "/api/v1/warehouse/load/",
+            {
+                "pallet_number": "PLT-LOCK-1",
+                "barcode": "BC-LOCK-1",
+                "product_name": "Locks",
+                "quantity": 10,
+                "destination": "B1",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(response.headers.get("Retry-After"), "1")
+        self.assertIn("Database is locked", response.data["detail"])
+
+    @patch("warehouse.views.unload_pallet")
+    def test_unload_pallet_transient_lock_returns_503(self, mock_unload):
+        mock_unload.side_effect = TransientLockError("Database is locked. Please retry.")
+        token = self.get_token(self.tech_user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        response = self.client.post(
+            "/api/v1/warehouse/unload/",
+            {
+                "location": "B1",
+                "pallet_id": 999,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(response.headers.get("Retry-After"), "1")
+        self.assertIn("Database is locked", response.data["detail"])
+
+
+class SeedDemoCommandTests(TestCase):
+    def setUp(self):
+        self.env = {
+            "EVAL_ADMIN_USERNAME": "eval_admin",
+            "EVAL_ADMIN_PASSWORD": "AdminPassword123!",
+            "EVAL_AUDITOR_USERNAME": "eval_auditor",
+            "EVAL_AUDITOR_PASSWORD": "AuditorPassword123!",
+            "EVAL_TECHNICIAN_USERNAME": "eval_tech",
+            "EVAL_TECHNICIAN_PASSWORD": "TechPassword123!",
+        }
+
+    def test_missing_env_vars_raises_command_error(self):
+        with patch.dict("os.environ", {}, clear=True):
+            with self.assertRaises(CommandError) as ctx:
+                call_command("seed_demo")
+            self.assertIn("Missing required evaluator environment variables", str(ctx.exception))
+
+    def test_duplicate_usernames_raises_command_error(self):
+        bad_env = dict(self.env)
+        bad_env["EVAL_AUDITOR_USERNAME"] = bad_env["EVAL_ADMIN_USERNAME"]
+        with patch.dict("os.environ", bad_env, clear=True):
+            with self.assertRaises(CommandError) as ctx:
+                call_command("seed_demo")
+            self.assertIn("usernames across Admin, Auditor, and Technician must be distinct", str(ctx.exception))
+
+    @patch("warehouse.models.StorageLocation.objects.filter")
+    def test_inconsistent_grid_location_raises_command_error(self, mock_filter):
+        # Database constraints forbid inserting inconsistent rows, so mock an existing inconsistent record
+        fake_loc = StorageLocation(code="A1", row=2, column="A", is_transfer_point=True)
+        mock_filter.return_value.first.return_value = fake_loc
+        with patch.dict("os.environ", self.env, clear=True):
+            with self.assertRaises(CommandError) as ctx:
+                call_command("seed_demo")
+            self.assertIn("Inconsistent grid location detected", str(ctx.exception))
+
+    def test_seed_demo_success_and_idempotency(self):
+        with patch.dict("os.environ", self.env, clear=True):
+            call_command("seed_demo")
+
+            # Check grid: 25 locations
+            self.assertEqual(StorageLocation.objects.count(), 25)
+            a1 = StorageLocation.objects.get(code="A1")
+            self.assertTrue(a1.is_transfer_point)
+            b1 = StorageLocation.objects.get(code="B1")
+            self.assertFalse(b1.is_transfer_point)
+
+            # Check users
+            admin_user = User.objects.get(username="eval_admin")
+            auditor_user = User.objects.get(username="eval_auditor")
+            tech_user = User.objects.get(username="eval_tech")
+
+            self.assertTrue(admin_user.check_password("AdminPassword123!"))
+            self.assertTrue(auditor_user.check_password("AuditorPassword123!"))
+            self.assertTrue(tech_user.check_password("TechPassword123!"))
+
+            self.assertEqual(admin_user.groups.first().name, ROLE_ADMIN)
+            self.assertEqual(auditor_user.groups.first().name, ROLE_AUDITOR)
+            self.assertEqual(tech_user.groups.first().name, ROLE_TECHNICIAN)
+
+            # Check shuttle
+            shuttle = Shuttle.objects.get(identifier="SH-001")
+            self.assertEqual(shuttle.status, Shuttle.Status.IDLE)
+            self.assertEqual(shuttle.battery_percentage, 87)
+
+            # Check pallets: 12 active + 2 historical = 14 total
+            self.assertEqual(Pallet.objects.count(), 14)
+            active_count = Pallet.objects.filter(location__isnull=False, unloaded_at__isnull=True).count()
+            self.assertEqual(active_count, 12)
+
+            free_slots = StorageLocation.objects.filter(is_transfer_point=False, pallet__isnull=True).count()
+            self.assertEqual(free_slots, 12)
+
+            # Check movements: 12 loads for active + 2 loads & 2 unloads for historical = 16 movements
+            self.assertEqual(StockMovement.objects.count(), 16)
+
+            # Capture admin password hash and token version
+            admin_hash = admin_user.password
+            admin_version = admin_user.auth_state.token_version
+
+            # Re-run seed_demo (idempotency check)
+            call_command("seed_demo")
+
+            # Total counts must remain unchanged
+            self.assertEqual(StorageLocation.objects.count(), 25)
+            self.assertEqual(Pallet.objects.count(), 14)
+            self.assertEqual(StockMovement.objects.count(), 16)
+
+            # User password hash and token version should remain untouched
+            admin_user.refresh_from_db()
+            admin_user.auth_state.refresh_from_db()
+            self.assertEqual(admin_user.password, admin_hash)
+            self.assertEqual(admin_user.auth_state.token_version, admin_version)
+
+    def test_seed_demo_updates_password_when_changed(self):
+        with patch.dict("os.environ", self.env, clear=True):
+            call_command("seed_demo")
+
+        admin_user = User.objects.get(username="eval_admin")
+        old_version = admin_user.auth_state.token_version
+
+        # Change admin password in environment
+        new_env = dict(self.env)
+        new_env["EVAL_ADMIN_PASSWORD"] = "NewPassword456!"
+
+        with patch.dict("os.environ", new_env, clear=True):
+            call_command("seed_demo")
+
+        admin_user.refresh_from_db()
+        admin_user.auth_state.refresh_from_db()
+        self.assertTrue(admin_user.check_password("NewPassword456!"))
+        # Token version should have incremented to invalidate stale tokens
+        self.assertEqual(admin_user.auth_state.token_version, old_version + 1)
+
 
 

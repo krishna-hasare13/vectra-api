@@ -17,6 +17,7 @@ from accounts.roles import (
     ensure_role_groups,
     get_user_role,
 )
+from accounts.tokens import get_tokens_for_user
 
 User = get_user_model()
 
@@ -45,7 +46,7 @@ class BaseAuthTestCase(TestCase):
         self.client = APIClient()
 
     def get_jwt_tokens(self, user):
-        refresh = RefreshToken.for_user(user)
+        refresh = get_tokens_for_user(user)
         return str(refresh.access_token), str(refresh)
 
 
@@ -436,7 +437,16 @@ class UserManagementAPITests(BaseAuthTestCase):
             {"refresh": tech_refresh},
             format="json",
         )
-        self.assertEqual(refresh_res.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertIn(refresh_res.status_code, [status.HTTP_400_BAD_REQUEST, status.HTTP_401_UNAUTHORIZED])
+
+        # Verify reactivated user can log in with original password
+        login_res = self.client.post(
+            "/api/v1/auth/login/",
+            {"username": self.tech_user.username, "password": "Password123!"},
+            format="json",
+        )
+        self.assertEqual(login_res.status_code, status.HTTP_200_OK)
+        self.assertIn("access", login_res.data)
 
     def test_admin_cannot_deactivate_or_modify_other_admin(self):
         other_admin = User.objects.create_user(username="other_admin", password="Password123!")
