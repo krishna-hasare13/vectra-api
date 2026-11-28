@@ -4,10 +4,11 @@ Backend REST API for **VECTRA**, an enterprise-grade warehouse management system
 
 ---
 
-## 1. Supported Python Version
+## 1. Supported Python Version & Frontend Reference
 
 - **Python 3.12+** (tested and verified on Python 3.12.0)
 - **Django 5.2** & **Django REST Framework 3.15+**
+- **Frontend Client Repository:** [vectra-ui](https://github.com/krishna-hasare13/vectra-ui)
 
 ---
 
@@ -71,7 +72,7 @@ python manage.py seed_demo
 ```
 
 ### Seed Idempotency Behavior
-- **Grid Locations**: Verifies all 25 grid slots (A1 transfer point, B1–E5 storage). Detects corrupted or inconsistent coordinates and fails safely without overwriting.
+- **Grid Locations**: Verifies all 25 grid positions (A1 transfer point, and remaining 24 permanent storage locations across columns A–E and rows 1–5). Detects corrupted or inconsistent coordinates and fails safely without overwriting.
 - **Evaluator Accounts**: Validates that all six `EVAL_*` variables are set and usernames are distinct. If an account already exists with the same credentials, password hashes and active sessions are preserved. If credentials changed, the password is updated and previous sessions are invalidated via token versioning.
 - **Warehouse Shuttle**: Ensures `SH-001` exists (initial: IDLE, 87% battery). Subsequent seed executions preserve live operational status and battery level.
 - **Synthetic Inventory**: Checks a deterministic seed marker (`PLT-DEMO-`). If already seeded, skips inventory creation without duplicating records or refilling slots that technicians legitimately unloaded.
@@ -116,7 +117,7 @@ When running locally (`http://localhost:8000`):
 
 ## 9. Analytics & Daily Occupancy Definition
 
-- **Capacity**: Total storage capacity is **24 slots** (B1–E5). Transfer point **A1** is strictly excluded from capacity, occupied, and free counts.
+- **Capacity**: Total storage capacity is **24 slots** (positions A2–E5 and B1–E1; 24 permanent storage slots across columns A–E and rows 1–5). Transfer point **A1** is strictly excluded from capacity, occupied, and free counts.
 - **Timezone**: All daily boundaries are computed in **`Asia/Kolkata`**.
 - **Historical Occupancy**: For completed calendar days, occupancy represents the snapshot at the end of that day (next midnight boundary `00:00:00` in `Asia/Kolkata`), derived from pallet load and unload lifecycle records.
 - **Today's Occupancy**: For the current day, occupancy represents live active inventory and strictly equals `/api/v1/analytics/summary/`.
