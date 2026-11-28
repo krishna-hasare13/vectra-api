@@ -18,6 +18,9 @@ urlpatterns = [
     # Accounts & Authentication
     path("", include("accounts.urls")),
 
+    # Warehouse Inventory & Operations
+    path("", include("warehouse.urls")),
+
     # OpenAPI schema (JSON)
     path("api/schema/", SpectacularAPIView.as_view(), name="schema"),
 

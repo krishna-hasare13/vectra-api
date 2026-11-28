@@ -231,11 +231,13 @@ class UserUpdateSerializer(serializers.Serializer):
             if "is_active" in validated_data:
                 new_active = validated_data["is_active"]
                 instance.is_active = new_active
-                # If deactivating, blacklist all outstanding refresh tokens
+                # If deactivating, invalidate all outstanding refresh tokens and invalidate existing access tokens
                 if not new_active:
                     outstanding = OutstandingToken.objects.filter(user=instance)
                     for token in outstanding:
                         BlacklistedToken.objects.get_or_create(token=token)
+                    # Use set_unusable_password to modify password hash, triggering CHECK_REVOKE_TOKEN for access tokens
+                    instance.set_unusable_password()
 
             instance.save()
             return instance

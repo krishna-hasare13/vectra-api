@@ -257,6 +257,60 @@ class AuthorizationRBACTests(BaseAuthTestCase):
         res2 = self.client.get("/api/v1/auth/me/")
         self.assertEqual(res2.data["role"], ROLE_AUDITOR)
 
+    def test_auth_me_rejects_user_without_recognized_role(self):
+        norole_user = User.objects.create_user(username="norole_me", password="Password123!")
+        access, _ = self.get_jwt_tokens(norole_user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {access}")
+
+        response = self.client.get("/api/v1/auth/me/")
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_auth_me_rejects_user_with_multiple_recognized_roles(self):
+        multirole_user = User.objects.create_user(username="multirole_me", password="Password123!")
+        multirole_user.groups.add(self.groups[ROLE_ADMIN], self.groups[ROLE_AUDITOR])
+        access, _ = self.get_jwt_tokens(multirole_user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {access}")
+
+        response = self.client.get("/api/v1/auth/me/")
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_pre_deactivation_access_token_cannot_regain_access_after_reactivation(self):
+        admin_access, _ = self.get_jwt_tokens(self.admin_user)
+        tech_access, _ = self.get_jwt_tokens(self.tech_user)
+
+        # Tech accesses /auth/me/ initially
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {tech_access}")
+        res_init = self.client.get("/api/v1/auth/me/")
+        self.assertEqual(res_init.status_code, status.HTTP_200_OK)
+
+        # Admin deactivates Technician
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {admin_access}")
+        res_deact = self.client.patch(
+            f"/api/v1/users/{self.tech_user.id}/",
+            {"is_active": False},
+            format="json",
+        )
+        self.assertEqual(res_deact.status_code, status.HTTP_200_OK)
+
+        # Verify access token is rejected during deactivation
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {tech_access}")
+        res_deact_access = self.client.get("/api/v1/auth/me/")
+        self.assertEqual(res_deact_access.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        # Admin reactivates Technician
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {admin_access}")
+        res_react = self.client.patch(
+            f"/api/v1/users/{self.tech_user.id}/",
+            {"is_active": True},
+            format="json",
+        )
+        self.assertEqual(res_react.status_code, status.HTTP_200_OK)
+
+        # The PRE-deactivation access token must STILL be rejected after reactivation
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {tech_access}")
+        res_react_access = self.client.get("/api/v1/auth/me/")
+        self.assertEqual(res_react_access.status_code, status.HTTP_401_UNAUTHORIZED)
+
 
 # ===========================================================================
 # 3. User Management Tests

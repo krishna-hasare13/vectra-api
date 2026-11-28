@@ -14,7 +14,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework_simplejwt.views import TokenRefreshView
 
-from accounts.permissions import IsAdmin
+from accounts.permissions import HasApplicationRole, IsAdmin
 from accounts.roles import ROLE_ADMIN, get_user_role
 from accounts.serializers import (
     CustomTokenRefreshSerializer,
@@ -91,7 +91,7 @@ class LogoutView(GenericAPIView):
 class CurrentUserView(GenericAPIView):
     """Return the currently authenticated user's profile and active role."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [HasApplicationRole]
     serializer_class = UserSummarySerializer
 
     @extend_schema(

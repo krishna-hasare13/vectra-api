@@ -511,3 +511,481 @@ class DatabaseConstraintRegressionTests(TestCase):
         non_a1_count = StorageLocation.objects.filter(is_transfer_point=False).count()
         self.assertEqual(non_a1_count, 24)
 
+
+# ===========================================================================
+# Warehouse API & Service Integration Tests (Phase 4)
+# ===========================================================================
+
+from rest_framework import status
+from rest_framework.test import APIClient
+from rest_framework_simplejwt.tokens import RefreshToken
+
+from accounts.roles import (
+    ROLE_ADMIN,
+    ROLE_AUDITOR,
+    ROLE_TECHNICIAN,
+    ensure_role_groups,
+)
+
+
+class WarehouseAPITestCase(TestCase):
+    """Initializes 25 grid locations and role users for warehouse API testing."""
+
+    def setUp(self):
+        self.groups = ensure_role_groups()
+
+        self.admin_user = User.objects.create_user(
+            username="wh_admin", password="Password123!"
+        )
+        self.admin_user.groups.add(self.groups[ROLE_ADMIN])
+
+        self.auditor_user = User.objects.create_user(
+            username="wh_auditor", password="Password123!"
+        )
+        self.auditor_user.groups.add(self.groups[ROLE_AUDITOR])
+
+        self.tech_user = User.objects.create_user(
+            username="wh_tech", password="Password123!"
+        )
+        self.tech_user.groups.add(self.groups[ROLE_TECHNICIAN])
+
+        # Create all 25 grid locations (A1 .. E5)
+        locations = []
+        for col in ("A", "B", "C", "D", "E"):
+            for row in range(1, 6):
+                is_transfer = (col == "A" and row == 1)
+                code = f"{col}{row}"
+                locations.append(
+                    StorageLocation(code=code, column=col, row=row, is_transfer_point=is_transfer)
+                )
+        StorageLocation.objects.bulk_create(locations)
+
+        self.client = APIClient()
+
+    def get_token(self, user):
+        refresh = RefreshToken.for_user(user)
+        return str(refresh.access_token)
+
+
+class WarehouseLoadOperationTests(WarehouseAPITestCase):
+    def test_admin_loads_pallet_successfully(self):
+        token = self.get_token(self.admin_user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+
+        payload = {
+            "pallet_number": "PLT-ADMIN-01",
+            "barcode": "BC-ADMIN-01",
+            "product_name": "Solar Cell",
+            "quantity": 100,
+            "destination": "B2",
+        }
+        response = self.client.post("/api/v1/warehouse/load/", payload, format="json")
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data["pallet"]["pallet_number"], "PLT-ADMIN-01")
+        self.assertEqual(response.data["pallet"]["location"], "B2")
+        self.assertEqual(response.data["location"]["status"], "OCCUPIED")
+
+        # Verify DB state
+        pallet = Pallet.objects.get(pallet_number="PLT-ADMIN-01")
+        self.assertEqual(pallet.location.code, "B2")
+        self.assertIsNone(pallet.unloaded_at)
+
+        # Verify StockMovement record
+        movement = StockMovement.objects.get(pallet=pallet)
+        self.assertEqual(movement.operation_type, "LOAD")
+        self.assertEqual(movement.location.code, "B2")
+        self.assertEqual(movement.performed_by, self.admin_user)
+        self.assertEqual(movement.timestamp, pallet.loaded_at)
+
+    def test_technician_loads_pallet_successfully(self):
+        token = self.get_token(self.tech_user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+
+        payload = {
+            "pallet_number": "PLT-TECH-01",
+            "barcode": "BC-TECH-01",
+            "product_name": "Battery Pack",
+            "quantity": 20,
+            "destination": "C3",
+        }
+        response = self.client.post("/api/v1/warehouse/load/", payload, format="json")
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data["location"]["code"], "C3")
+
+        movement = StockMovement.objects.get(pallet__pallet_number="PLT-TECH-01")
+        self.assertEqual(movement.performed_by, self.tech_user)
+
+    def test_loading_into_a1_rejected(self):
+        token = self.get_token(self.admin_user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+
+        payload = {
+            "pallet_number": "PLT-A1-FAIL",
+            "barcode": "BC-A1-FAIL",
+            "product_name": "Invalid Item",
+            "quantity": 10,
+            "destination": "A1",
+        }
+        response = self.client.post("/api/v1/warehouse/load/", payload, format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(Pallet.objects.filter(pallet_number="PLT-A1-FAIL").exists())
+        self.assertEqual(StockMovement.objects.count(), 0)
+
+    def test_loading_into_occupied_location_rejected(self):
+        token = self.get_token(self.admin_user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+
+        # Load first pallet into D4
+        self.client.post(
+            "/api/v1/warehouse/load/",
+            {
+                "pallet_number": "PLT-OCC-1",
+                "barcode": "BC-OCC-1",
+                "product_name": "Part A",
+                "quantity": 5,
+                "destination": "D4",
+            },
+            format="json",
+        )
+
+        # Attempt to load second pallet into same location D4
+        response = self.client.post(
+            "/api/v1/warehouse/load/",
+            {
+                "pallet_number": "PLT-OCC-2",
+                "barcode": "BC-OCC-2",
+                "product_name": "Part B",
+                "quantity": 5,
+                "destination": "D4",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(StockMovement.objects.count(), 1)
+
+    def test_duplicate_pallet_number_rejected(self):
+        token = self.get_token(self.admin_user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+
+        self.client.post(
+            "/api/v1/warehouse/load/",
+            {
+                "pallet_number": "PLT-DUP-NUM",
+                "barcode": "BC-1",
+                "product_name": "Part A",
+                "quantity": 5,
+                "destination": "B3",
+            },
+            format="json",
+        )
+
+        # Different barcode and destination, duplicate pallet number
+        response = self.client.post(
+            "/api/v1/warehouse/load/",
+            {
+                "pallet_number": "PLT-DUP-NUM",
+                "barcode": "BC-2",
+                "product_name": "Part B",
+                "quantity": 5,
+                "destination": "B4",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+
+    def test_duplicate_active_barcode_rejected(self):
+        token = self.get_token(self.admin_user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+
+        self.client.post(
+            "/api/v1/warehouse/load/",
+            {
+                "pallet_number": "PLT-BAR-1",
+                "barcode": "BC-DUPLICATE",
+                "product_name": "Part A",
+                "quantity": 5,
+                "destination": "E2",
+            },
+            format="json",
+        )
+
+        response = self.client.post(
+            "/api/v1/warehouse/load/",
+            {
+                "pallet_number": "PLT-BAR-2",
+                "barcode": "BC-DUPLICATE",
+                "product_name": "Part B",
+                "quantity": 5,
+                "destination": "E3",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+
+    def test_invalid_quantity_and_blank_fields_rejected(self):
+        token = self.get_token(self.admin_user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+
+        # Zero quantity
+        res1 = self.client.post(
+            "/api/v1/warehouse/load/",
+            {
+                "pallet_number": "PLT-Z",
+                "barcode": "BC-Z",
+                "product_name": "Item",
+                "quantity": 0,
+                "destination": "B2",
+            },
+            format="json",
+        )
+        self.assertEqual(res1.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Blank whitespace barcode
+        res2 = self.client.post(
+            "/api/v1/warehouse/load/",
+            {
+                "pallet_number": "PLT-B",
+                "barcode": "   ",
+                "product_name": "Item",
+                "quantity": 10,
+                "destination": "B2",
+            },
+            format="json",
+        )
+        self.assertEqual(res2.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_nonexistent_destination_rejected(self):
+        token = self.get_token(self.admin_user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+
+        response = self.client.post(
+            "/api/v1/warehouse/load/",
+            {
+                "pallet_number": "PLT-NON",
+                "barcode": "BC-NON",
+                "product_name": "Item",
+                "quantity": 10,
+                "destination": "Z9",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+
+class WarehouseUnloadOperationTests(WarehouseAPITestCase):
+    def setUp(self):
+        super().setUp()
+        # Seed an active pallet at B2
+        loc_b2 = StorageLocation.objects.get(code="B2")
+        self.pallet = Pallet.objects.create(
+            pallet_number="PLT-UNLOAD-1",
+            barcode="BC-REUSABLE",
+            product_name="Microchip",
+            quantity=50,
+            location=loc_b2,
+            loaded_at=timezone.now(),
+        )
+
+    def test_admin_unloads_pallet_successfully(self):
+        token = self.get_token(self.admin_user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+
+        response = self.client.post(
+            "/api/v1/warehouse/unload/",
+            {"location": "B2", "pallet_id": self.pallet.id},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIsNone(response.data["pallet"]["location"])
+        self.assertIsNotNone(response.data["pallet"]["unloaded_at"])
+        self.assertEqual(response.data["location"]["status"], "FREE")
+
+        # Verify DB state: historical record preserved
+        self.pallet.refresh_from_db()
+        self.assertIsNone(self.pallet.location)
+        self.assertIsNotNone(self.pallet.unloaded_at)
+
+        # Verify UNLOAD StockMovement
+        movements = StockMovement.objects.filter(pallet=self.pallet)
+        self.assertEqual(movements.count(), 1)
+        movement = movements.first()
+        self.assertEqual(movement.operation_type, "UNLOAD")
+        self.assertEqual(movement.location.code, "B2")
+        self.assertEqual(movement.performed_by, self.admin_user)
+
+    def test_technician_unloads_pallet_successfully(self):
+        token = self.get_token(self.tech_user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+
+        response = self.client.post(
+            "/api/v1/warehouse/unload/",
+            {"location": "B2", "pallet_id": self.pallet.id},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        movement = StockMovement.objects.get(pallet=self.pallet)
+        self.assertEqual(movement.performed_by, self.tech_user)
+
+    def test_barcode_reuse_after_unloading(self):
+        token = self.get_token(self.admin_user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+
+        # Unload pallet from B2
+        self.client.post(
+            "/api/v1/warehouse/unload/",
+            {"location": "B2", "pallet_id": self.pallet.id},
+            format="json",
+        )
+
+        # Load new pallet into C3 reusing BC-REUSABLE
+        load_res = self.client.post(
+            "/api/v1/warehouse/load/",
+            {
+                "pallet_number": "PLT-REUSE-NEW",
+                "barcode": "BC-REUSABLE",
+                "product_name": "Sensor",
+                "quantity": 15,
+                "destination": "C3",
+            },
+            format="json",
+        )
+        self.assertEqual(load_res.status_code, status.HTTP_201_CREATED)
+
+    def test_unloading_from_a1_rejected(self):
+        token = self.get_token(self.admin_user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+
+        response = self.client.post(
+            "/api/v1/warehouse/unload/",
+            {"location": "A1", "pallet_id": 999},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_unloading_from_empty_location_rejected(self):
+        token = self.get_token(self.admin_user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+
+        # D5 has no pallet
+        response = self.client.post(
+            "/api/v1/warehouse/unload/",
+            {"location": "D5", "pallet_id": 1},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+
+    def test_stale_pallet_id_mismatch_rejected(self):
+        token = self.get_token(self.admin_user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+
+        # Mismatched pallet_id
+        response = self.client.post(
+            "/api/v1/warehouse/unload/",
+            {"location": "B2", "pallet_id": self.pallet.id + 999},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+
+
+class WarehouseAuthorizationTests(WarehouseAPITestCase):
+    def test_all_roles_can_inspect_locations(self):
+        for user in [self.admin_user, self.auditor_user, self.tech_user]:
+            token = self.get_token(user)
+            self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+
+            res_list = self.client.get("/api/v1/warehouse/locations/")
+            self.assertEqual(res_list.status_code, status.HTTP_200_OK)
+            self.assertEqual(len(res_list.data), 25)
+
+            res_detail = self.client.get("/api/v1/warehouse/locations/A1/")
+            self.assertEqual(res_detail.status_code, status.HTTP_200_OK)
+            self.assertEqual(res_detail.data["status"], "TRANSFER")
+
+    def test_auditor_cannot_load_or_unload(self):
+        token = self.get_token(self.auditor_user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+
+        load_res = self.client.post(
+            "/api/v1/warehouse/load/",
+            {
+                "pallet_number": "PLT-AUD",
+                "barcode": "BC-AUD",
+                "product_name": "Audit Item",
+                "quantity": 1,
+                "destination": "B2",
+            },
+            format="json",
+        )
+        self.assertEqual(load_res.status_code, status.HTTP_403_FORBIDDEN)
+
+        unload_res = self.client.post(
+            "/api/v1/warehouse/unload/",
+            {"location": "B2", "pallet_id": 1},
+            format="json",
+        )
+        self.assertEqual(unload_res.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_anonymous_requests_rejected(self):
+        self.client.credentials()  # clear auth
+        res = self.client.get("/api/v1/warehouse/locations/")
+        self.assertEqual(res.status_code, status.HTTP_401_UNAUTHORIZED)
+
+
+class WarehouseReadAPITests(WarehouseAPITestCase):
+    def setUp(self):
+        super().setUp()
+        token = self.get_token(self.admin_user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+
+        # Load pallet at C3
+        self.client.post(
+            "/api/v1/warehouse/load/",
+            {
+                "pallet_number": "PLT-READ-1",
+                "barcode": "BC-READ-1",
+                "product_name": "Widget",
+                "quantity": 30,
+                "destination": "C3",
+            },
+            format="json",
+        )
+
+    def test_locations_list_order_and_statuses(self):
+        response = self.client.get("/api/v1/warehouse/locations/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        locations = response.data
+        self.assertEqual(len(locations), 25)
+
+        # Check first location is A1 (row 1, col A)
+        self.assertEqual(locations[0]["code"], "A1")
+        self.assertEqual(locations[0]["status"], "TRANSFER")
+        self.assertIsNone(locations[0]["pallet"])
+
+        # Check C3 is OCCUPIED with nested pallet
+        c3 = next(loc for loc in locations if loc["code"] == "C3")
+        self.assertEqual(c3["status"], "OCCUPIED")
+        self.assertIsNotNone(c3["pallet"])
+        self.assertEqual(c3["pallet"]["pallet_number"], "PLT-READ-1")
+
+        # Check B2 is FREE
+        b2 = next(loc for loc in locations if loc["code"] == "B2")
+        self.assertEqual(b2["status"], "FREE")
+        self.assertIsNone(b2["pallet"])
+
+    def test_pallets_list_and_detail(self):
+        # List active pallets
+        res_list = self.client.get("/api/v1/warehouse/pallets/")
+        self.assertEqual(res_list.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(res_list.data), 1)
+        pallet_item = res_list.data[0]
+        self.assertEqual(pallet_item["pallet_number"], "PLT-READ-1")
+        self.assertEqual(pallet_item["location"], "C3")
+
+        # Detail view by ID
+        pallet_id = pallet_item["id"]
+        res_detail = self.client.get(f"/api/v1/warehouse/pallets/{pallet_id}/")
+        self.assertEqual(res_detail.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_detail.data["product_name"], "Widget")
+
+
