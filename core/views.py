@@ -8,6 +8,7 @@ GET /health/
 """
 
 from django.db import connection, OperationalError
+from drf_spectacular.utils import extend_schema, OpenApiResponse
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -19,6 +20,14 @@ class HealthCheckView(APIView):
     authentication_classes = []  # no auth attempted
     permission_classes = [AllowAny]
 
+    @extend_schema(
+        summary="Health check",
+        description="Verify service readiness and database connectivity.",
+        responses={
+            200: OpenApiResponse(description="Database ready"),
+            503: OpenApiResponse(description="Database unavailable"),
+        },
+    )
     def get(self, request):
         try:
             # Execute the cheapest possible query to verify DB connectivity.

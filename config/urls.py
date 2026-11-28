@@ -3,7 +3,7 @@ Root URL configuration for VECTRA.
 """
 
 from django.contrib import admin
-from django.urls import path
+from django.urls import include, path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView, SpectacularRedocView
 
 from core.views import HealthCheckView
@@ -14,6 +14,9 @@ urlpatterns = [
 
     # Health check – unauthenticated, used by evaluator as ready_path
     path("health/", HealthCheckView.as_view(), name="health-check"),
+
+    # Accounts & Authentication
+    path("", include("accounts.urls")),
 
     # OpenAPI schema (JSON)
     path("api/schema/", SpectacularAPIView.as_view(), name="schema"),
