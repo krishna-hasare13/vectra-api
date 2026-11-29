@@ -302,8 +302,8 @@ SIMPLE_JWT = {
 # ---------------------------------------------------------------------------
 
 SPECTACULAR_SETTINGS = {
-    "TITLE": "VECTRA API",
-    "DESCRIPTION": "Warehouse Management System – IITB Full-Stack Assessment",
+    "TITLE": "VECTRA - Warehouse Management System API",
+    "DESCRIPTION": "Warehouse Management System API",
     "VERSION": "1.0.0",
     "SERVE_INCLUDE_SCHEMA": False,
     "SERVE_PERMISSIONS": ["rest_framework.permissions.AllowAny"],
