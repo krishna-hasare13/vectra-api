@@ -168,18 +168,21 @@ The automated Linux startup script executes on every Render deployment:
 3. Optionally seeds idempotent demo data if `SEED_DEMO_ON_STARTUP=true` is set.
 4. Starts Gunicorn on Render's assigned dynamic port `$PORT`.
 
+> **Important Operational Lifecycle Notice for `SEED_DEMO_ON_STARTUP`:**
+> `SEED_DEMO_ON_STARTUP=true` is intended **strictly for the initial database provisioning**. Once the first deployment completes and the demo users/inventory are seeded successfully, **set `SEED_DEMO_ON_STARTUP=false`** (or remove the variable) in the Render environment variables dashboard. Disabling it prevents re-running the demo seeding routine on subsequent service restarts, code redeployments, or free-tier cold-start wakeups.
+
 ### 12.4 Render Environment Variables Reference
 
 | Variable | Recommended Value / Description | Notes |
 |---|---|---|
 | `PYTHON_VERSION` | `3.12.0` | Matches tested local environment |
 | `DEBUG` | `False` | Disables debug mode and enforces security checks |
-| `SECRET_KEY` | *(Render auto-generated 64-char key)* | Cryptographically secure production secret |
-| `DATABASE_URL` | `postgresql://user:pass@ep-xyz.region.aws.neon.tech/neondb?sslmode=require` | From Neon Console |
-| `DJANGO_ALLOWED_HOSTS` | `vectra-api.onrender.com,localhost,127.0.0.1` | Your Render domain |
-| `CORS_ALLOWED_ORIGINS` | `https://vectra-ui.vercel.app` | Your Vercel frontend URL |
+| `SECRET_KEY` | *(Render auto-generated 64-char key)* | Cryptographically secure production secret (variable name is `SECRET_KEY`) |
+| `DATABASE_URL` | `postgresql://user:pass@ep-xyz.region.aws.neon.tech/neondb?sslmode=require` | From Neon Console (SSL required) |
+| `DJANGO_ALLOWED_HOSTS` | `vectra-api.onrender.com,localhost,127.0.0.1` | Must match your exact assigned Render hostname. Also auto-augmented via Render's `RENDER_EXTERNAL_HOSTNAME`. |
+| `CORS_ALLOWED_ORIGINS` | `https://vectra-ui.vercel.app` | Your Vercel frontend URL (no trailing slash) |
 | `CSRF_TRUSTED_ORIGINS` | `https://vectra-ui.vercel.app,https://vectra-api.onrender.com` | Trusted origins for state mutations |
-| `SEED_DEMO_ON_STARTUP` | `true` | Runs idempotent seed on initial deploy |
+| `SEED_DEMO_ON_STARTUP` | `true` (initial) / `false` (post-initial) | Enable for initial run; disable after database is seeded |
 | `EVAL_ADMIN_USERNAME` | `demo_admin` | Disposable hosted admin username |
 | `EVAL_ADMIN_PASSWORD` | *(Secure generated password)* | Generated via `scripts/generate_hosted_credentials.py` |
 | `EVAL_AUDITOR_USERNAME` | `demo_auditor` | Disposable hosted auditor username |
