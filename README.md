@@ -133,10 +133,57 @@ When running locally (`http://localhost:8000`):
 
 ---
 
-## 11. SQLite Concurrency Limitations
+## 11. SQLite Concurrency & Local Evaluator
 
 SQLite operates with file-level database locking during write transactions. Under high concurrent write loads (e.g. parallel load/unload requests), database lock contention may raise transient SQLite errors (`sqlite3.OperationalError: database is locked`).
 
 To handle this cleanly:
 - Load and unload operations catch transient locking errors and return **`HTTP 503 Service Unavailable`** with a **`Retry-After: 1`** header.
 - Clients can retry using standard bounded exponential backoff.
+- Local assessment evaluations and tests continue to run reliably on SQLite using `SQLITE_PATH`.
+
+---
+
+## 12. Production Deployment (Render + Neon PostgreSQL)
+
+VECTRA backend is designed for 100% free-tier HTTPS hosting on **Render** (Free Web Service) backed by a managed **Neon** (Free Serverless PostgreSQL) database.
+
+### 12.1 Database Strategy: PostgreSQL via DATABASE_URL
+- When `DATABASE_URL` is configured, Django automatically connects to PostgreSQL via `dj-database-url` and `psycopg` (v3).
+- SSL encryption is strictly enforced (`ssl_require=True` / `sslmode=require`), matching Neon's security requirements.
+- Connection pooling and health checks are enabled (`conn_health_checks=True`, `conn_max_age=600`).
+- When `DEBUG=False`, Django will **fail fast** at startup if `DATABASE_URL` is omitted, preventing accidental writes to Render's ephemeral disk.
+
+### 12.2 Production WSGI & Static Files (WhiteNoise)
+- **WSGI Server:** Gunicorn 27+ with 2 worker processes:
+  ```bash
+  gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 2 --timeout 120
+  ```
+- **Static Assets:** Handled directly in-process via WhiteNoise (`CompressedStaticFilesStorage`). Admin and OpenAPI Swagger / ReDoc UI assets load over HTTPS without external object storage.
+
+### 12.3 Startup Script (`bin/render-start.sh`)
+The automated Linux startup script executes on every Render deployment:
+1. Applies pending migrations: `python manage.py migrate --noinput`
+2. Collects static assets: `python manage.py collectstatic --noinput`
+3. Optionally seeds idempotent demo data if `SEED_DEMO_ON_STARTUP=true` is set.
+4. Starts Gunicorn on Render's assigned dynamic port `$PORT`.
+
+### 12.4 Render Environment Variables Reference
+
+| Variable | Recommended Value / Description | Notes |
+|---|---|---|
+| `PYTHON_VERSION` | `3.12.0` | Matches tested local environment |
+| `DEBUG` | `False` | Disables debug mode and enforces security checks |
+| `SECRET_KEY` | *(Render auto-generated 64-char key)* | Cryptographically secure production secret |
+| `DATABASE_URL` | `postgresql://user:pass@ep-xyz.region.aws.neon.tech/neondb?sslmode=require` | From Neon Console |
+| `DJANGO_ALLOWED_HOSTS` | `vectra-api.onrender.com,localhost,127.0.0.1` | Your Render domain |
+| `CORS_ALLOWED_ORIGINS` | `https://vectra-ui.vercel.app` | Your Vercel frontend URL |
+| `CSRF_TRUSTED_ORIGINS` | `https://vectra-ui.vercel.app,https://vectra-api.onrender.com` | Trusted origins for state mutations |
+| `SEED_DEMO_ON_STARTUP` | `true` | Runs idempotent seed on initial deploy |
+| `EVAL_ADMIN_USERNAME` | `demo_admin` | Disposable hosted admin username |
+| `EVAL_ADMIN_PASSWORD` | *(Secure generated password)* | Generated via `scripts/generate_hosted_credentials.py` |
+| `EVAL_AUDITOR_USERNAME` | `demo_auditor` | Disposable hosted auditor username |
+| `EVAL_AUDITOR_PASSWORD` | *(Secure generated password)* | Generated via `scripts/generate_hosted_credentials.py` |
+| `EVAL_TECHNICIAN_USERNAME` | `demo_technician` | Disposable hosted technician username |
+| `EVAL_TECHNICIAN_PASSWORD` | *(Secure generated password)* | Generated via `scripts/generate_hosted_credentials.py` |
+| `SECURE_SSL_REDIRECT` | `False` | Render terminates TLS at the proxy boundary |
